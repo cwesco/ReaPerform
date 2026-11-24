@@ -36,6 +36,8 @@ int g_cmdToggleWindow = 0;
 gaccel_register_t g_accelToggleWindow {};
 custom_action_register_t g_customActionToggleWindow {};
 
+void* (*g_Register)(const char* name, void* infostruct) = nullptr;
+
 constexpr int kDefaultTracks = 8;
 constexpr int kDefaultScenes = 8;
 constexpr int kHeaderHeight = 42;
@@ -60,6 +62,15 @@ void BootLog(const char* line)
 #else
     (void)line;
 #endif
+}
+
+void* RegisterPluginItem(const char* name, void* infostruct)
+{
+    if (g_Register)
+        return g_Register(name, infostruct);
+    if (plugin_register)
+        return reinterpret_cast<void*>(static_cast<intptr_t>(plugin_register(name, infostruct)));
+    return nullptr;
 }
 
 ReaProject* ActiveProject()
@@ -671,32 +682,36 @@ extern "C" __attribute__((visibility("default"))) int REAPER_PLUGIN_ENTRYPOINT(
     if (!rec)
     {
         BootLog("rec is null -> unregistering hooks");
-        if (plugin_register)
-        {
-            plugin_register("-hookcustommenu", reinterpret_cast<void*>(&OnHookCustomMenu));
-            plugin_register("-hookcommand", reinterpret_cast<void*>(&OnCommand));
-            plugin_register("-toggleaction", reinterpret_cast<void*>(&OnToggleAction));
-            plugin_register("-audiohook", reinterpret_cast<void*>(&OnAudioBuffer));
-            if (g_accelToggleWindow.accel.cmd != 0)
-                plugin_register("-gaccel", &g_accelToggleWindow);
-        }
+        RegisterPluginItem("-hookcustommenu", reinterpret_cast<void*>(&OnHookCustomMenu));
+        RegisterPluginItem("-hookcommand", reinterpret_cast<void*>(&OnCommand));
+        RegisterPluginItem("-toggleaction", reinterpret_cast<void*>(&OnToggleAction));
+        RegisterPluginItem("-audiohook", reinterpret_cast<void*>(&OnAudioBuffer));
+        if (g_accelToggleWindow.accel.cmd != 0)
+            RegisterPluginItem("-gaccel", &g_accelToggleWindow);
         return 0;
     }
 
-    if (!rec->GetFunc || !rec->Register)
+    if (!rec->GetFunc)
     {
-        BootLog("rec->GetFunc or rec->Register is null -> returning 0");
+        BootLog("rec->GetFunc is null -> returning 0");
         return 0;
     }
 
+    g_Register = rec->Register;
     g_mainHwnd = rec->hwnd_main;
 
     // Load available REAPER API pointers without failing the entire extension if an optional symbol is absent.
     REAPERAPI_LoadAPI(rec->GetFunc);
 
+    if (!g_Register)
+    {
+        g_Register = reinterpret_cast<void* (*)(const char*, void*)>(rec->GetFunc("plugin_register"));
+    }
+
     g_tracks.resize(kDefaultTracks);
 
-    g_cmdToggleWindow = rec->Register("command_id", const_cast<char*>("REAPER_CLIP_LAUNCHER_TOGGLE"));
+    void* cmdPtr = RegisterPluginItem("command_id", const_cast<char*>("REAPER_CLIP_LAUNCHER_TOGGLE"));
+    g_cmdToggleWindow = static_cast<int>(reinterpret_cast<intptr_t>(cmdPtr));
 
     char cmdBuf[128];
     std::snprintf(cmdBuf, sizeof(cmdBuf), "command_id registered: %d", g_cmdToggleWindow);
@@ -708,21 +723,21 @@ extern "C" __attribute__((visibility("default"))) int REAPER_PLUGIN_ENTRYPOINT(
         g_accelToggleWindow.accel.fVirt = 0;
         g_accelToggleWindow.accel.key = 0;
         g_accelToggleWindow.desc = "Clip Launcher: Toggle Floating Window";
-        rec->Register("gaccel", &g_accelToggleWindow);
+        RegisterPluginItem("gaccel", &g_accelToggleWindow);
 
         g_customActionToggleWindow.idStr = "REAPER_CLIP_LAUNCHER_TOGGLE";
         g_customActionToggleWindow.name = "Clip Launcher: Toggle Floating Window";
         g_customActionToggleWindow.extra = nullptr;
-        rec->Register("custom_action", &g_customActionToggleWindow);
+        RegisterPluginItem("custom_action", &g_customActionToggleWindow);
     }
 
     if (AddExtensionsMainMenu)
         AddExtensionsMainMenu();
 
-    rec->Register("hookcustommenu", reinterpret_cast<void*>(&OnHookCustomMenu));
-    rec->Register("hookcommand", reinterpret_cast<void*>(&OnCommand));
-    rec->Register("toggleaction", reinterpret_cast<void*>(&OnToggleAction));
-    rec->Register("audiohook", reinterpret_cast<void*>(&OnAudioBuffer));
+    RegisterPluginItem("hookcustommenu", reinterpret_cast<void*>(&OnHookCustomMenu));
+    RegisterPluginItem("hookcommand", reinterpret_cast<void*>(&OnCommand));
+    RegisterPluginItem("toggleaction", reinterpret_cast<void*>(&OnToggleAction));
+    RegisterPluginItem("audiohook", reinterpret_cast<void*>(&OnAudioBuffer));
 
     if (ShowConsoleMsg)
         ShowConsoleMsg("REAPER Clip Launcher loaded.\n");
