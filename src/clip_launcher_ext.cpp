@@ -36,7 +36,7 @@ int g_cmdToggleWindow = 0;
 gaccel_register_t g_accelToggleWindow {};
 custom_action_register_t g_customActionToggleWindow {};
 
-void* (*g_Register)(const char* name, void* infostruct) = nullptr;
+int (*g_Register)(const char* name, void* infostruct) = nullptr;
 
 constexpr int kDefaultTracks = 8;
 constexpr int kDefaultScenes = 8;
@@ -64,13 +64,13 @@ void BootLog(const char* line)
 #endif
 }
 
-void* RegisterPluginItem(const char* name, void* infostruct)
+int RegisterPluginItem(const char* name, void* infostruct)
 {
     if (g_Register)
         return g_Register(name, infostruct);
     if (plugin_register)
-        return reinterpret_cast<void*>(static_cast<intptr_t>(plugin_register(name, infostruct)));
-    return nullptr;
+        return plugin_register(name, infostruct);
+    return 0;
 }
 
 ReaProject* ActiveProject()
@@ -705,13 +705,12 @@ extern "C" __attribute__((visibility("default"))) int REAPER_PLUGIN_ENTRYPOINT(
 
     if (!g_Register)
     {
-        g_Register = reinterpret_cast<void* (*)(const char*, void*)>(rec->GetFunc("plugin_register"));
+        g_Register = reinterpret_cast<int (*)(const char*, void*)>(rec->GetFunc("plugin_register"));
     }
 
     g_tracks.resize(kDefaultTracks);
 
-    void* cmdPtr = RegisterPluginItem("command_id", const_cast<char*>("REAPER_CLIP_LAUNCHER_TOGGLE"));
-    g_cmdToggleWindow = static_cast<int>(reinterpret_cast<intptr_t>(cmdPtr));
+    g_cmdToggleWindow = RegisterPluginItem("command_id", const_cast<char*>("REAPER_CLIP_LAUNCHER_TOGGLE"));
 
     char cmdBuf[128];
     std::snprintf(cmdBuf, sizeof(cmdBuf), "command_id registered: %d", g_cmdToggleWindow);

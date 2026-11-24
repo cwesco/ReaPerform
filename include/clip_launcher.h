@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace rcl
@@ -16,75 +15,58 @@ enum class QuantisationMode : int
     Eighth = 1,
     Quarter = 2,
     Half = 3,
-    OneBar = 4,
-    TwoBars = 5,
-    FourBars = 6
+    Bar1 = 4,
+    Bars2 = 5,
+    Bars4 = 6
 };
 
-inline double quantBeatsForMode(QuantisationMode mode, double beatsPerBar)
+inline double quantBeatsForMode(QuantisationMode mode, double beatsPerBar = 4.0)
 {
     switch (mode)
     {
-        case QuantisationMode::None:     return 0.0;
-        case QuantisationMode::Eighth:   return 0.5;
-        case QuantisationMode::Quarter:  return 1.0;
-        case QuantisationMode::Half:     return 2.0;
-        case QuantisationMode::OneBar:   return beatsPerBar;
-        case QuantisationMode::TwoBars:  return beatsPerBar * 2.0;
-        case QuantisationMode::FourBars: return beatsPerBar * 4.0;
+        case QuantisationMode::None:    return 0.0;
+        case QuantisationMode::Eighth:  return 0.5;
+        case QuantisationMode::Quarter: return 1.0;
+        case QuantisationMode::Half:    return 2.0;
+        case QuantisationMode::Bar1:    return beatsPerBar;
+        case QuantisationMode::Bars2:   return beatsPerBar * 2.0;
+        case QuantisationMode::Bars4:   return beatsPerBar * 4.0;
+        default:                        return beatsPerBar;
     }
-    return beatsPerBar;
 }
 
 inline const char* quantModeLabel(QuantisationMode mode)
 {
     switch (mode)
     {
-        case QuantisationMode::None:     return "None";
-        case QuantisationMode::Eighth:   return "1/8";
-        case QuantisationMode::Quarter:  return "1/4";
-        case QuantisationMode::Half:     return "1/2";
-        case QuantisationMode::OneBar:   return "1 Bar";
-        case QuantisationMode::TwoBars:  return "2 Bars";
-        case QuantisationMode::FourBars: return "4 Bars";
+        case QuantisationMode::None:    return "None";
+        case QuantisationMode::Eighth:  return "1/8";
+        case QuantisationMode::Quarter: return "1/4";
+        case QuantisationMode::Half:    return "1/2";
+        case QuantisationMode::Bar1:    return "1 Bar";
+        case QuantisationMode::Bars2:   return "2 Bars";
+        case QuantisationMode::Bars4:   return "4 Bars";
+        default:                        return "1 Bar";
     }
-    return "1 Bar";
 }
 
-inline double computeLaunchOffsetBeats(double currentBeat,
-                                       double quantStepBeats,
-                                       std::optional<std::pair<double, double>> loopRangeBeats)
+inline double computeLaunchOffsetBeats(double currentBeat, double quantBeats, std::optional<double> customGridBeats)
 {
-    if (quantStepBeats <= 0.0)
+    const double grid = customGridBeats.value_or(quantBeats);
+    if (grid <= 0.0)
         return 0.0;
 
-    double quantisedPos = (std::floor(currentBeat / quantStepBeats) + 1.0) * quantStepBeats;
-    if (quantisedPos < 0.0)
-        quantisedPos = 0.0;
+    const double rem = std::fmod(currentBeat, grid);
+    if (rem <= 1e-6 || (grid - rem) <= 1e-6)
+        return 0.0;
 
-    if (!loopRangeBeats.has_value())
-        return quantisedPos - currentBeat;
-
-    const double loopStart = loopRangeBeats->first;
-    const double loopEnd = loopRangeBeats->second;
-    if (loopEnd <= loopStart || quantisedPos < loopEnd)
-        return quantisedPos - currentBeat;
-
-    double wrappedPos = (std::floor(loopStart / quantStepBeats) + 1.0) * quantStepBeats;
-    if (wrappedPos < loopStart || wrappedPos >= loopEnd)
-        wrappedPos = loopStart;
-
-    if (currentBeat >= loopStart && currentBeat < loopEnd)
-        return (loopEnd - currentBeat) + (wrappedPos - loopStart);
-
-    return wrappedPos - currentBeat;
+    return grid - rem;
 }
 
 struct ClipSlotModel
 {
-    std::string name;
     int itemIndex = -1;
-    int fixedLane = -1;
+    std::string name;
     bool isPlaying = false;
     bool playQueued = false;
     bool stopQueued = false;
@@ -99,16 +81,18 @@ struct TrackColumnModel
 
 struct RealtimeSyncState
 {
+    std::atomic<int> quantMode { static_cast<int>(QuantisationMode::Bar1) };
+    std::atomic<double> lastBeatPos { 0.0 };
+    std::atomic<double> targetBeatPos { -1.0 };
+
     std::atomic<uint64_t> requestSeq { 0 };
-    std::atomic<uint64_t> firedSeq { 0 };
     std::atomic<int> reqTrack { -1 };
     std::atomic<int> reqSlot { -1 };
     std::atomic<int> reqFlags { 0 };
+
+    std::atomic<uint64_t> firedSeq { 0 };
     std::atomic<int> firedTrack { -1 };
     std::atomic<int> firedSlot { -1 };
     std::atomic<int> firedFlags { 0 };
-    std::atomic<int> quantMode { static_cast<int>(QuantisationMode::OneBar) };
-    std::atomic<double> lastBeatPos { 0.0 };
-    std::atomic<double> targetBeatPos { -1.0 };
 };
 } // namespace rcl

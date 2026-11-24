@@ -3,12 +3,6 @@
 #include <string>
 #include <vector>
 
-namespace rcl
-{
-struct ClipSlotModel;
-struct TrackColumnModel;
-}
-
 extern void RclMac_OnToggleQuantMode();
 extern void RclMac_OnClickCell(int trackIdx, int slotIdx, bool isScene, bool isStopAll);
 extern void RclMac_OnWindowClosed();
@@ -35,7 +29,7 @@ extern void RclMac_GetSnapshot(int* outQuantMode, double* outBeatPos,
     double beatPos = 0.0;
     std::vector<std::string> trackNames;
     std::vector<std::vector<std::string>> clipNames;
-    std::vector<std::vector<int>> clipStates; // 0=empty, 1=clip, 2=queuedPlay, 3=queuedStop, 4=playing
+    std::vector<std::vector<int>> clipStates;
     RclMac_GetSnapshot(&quantMode, &beatPos, trackNames, clipNames, clipStates);
 
     const char* quantLabels[] = { "None", "1/8", "1/4", "1/2", "1 Bar", "2 Bars", "4 Bars" };
