@@ -2,6 +2,13 @@
 #include "reaper_plugin.h"
 #include "reaper_plugin_functions.h"
 
+#ifdef min
+#undef min
+#endif
+#ifdef max
+#undef max
+#endif
+
 #include "clip_launcher.h"
 
 #include <algorithm>
@@ -35,8 +42,8 @@ ReaProject* ActiveProject()
 void SyncGridFromProject()
 {
     ReaProject* proj = ActiveProject();
-    const int numTracks = std::min(CountTracks(proj), 32);
-    const int targetCols = std::max(numTracks, 1);
+    const int numTracks = (std::min)(CountTracks(proj), 32);
+    const int targetCols = (std::max)(numTracks, 1);
 
     if (static_cast<int>(g_tracks.size()) != targetCols)
         g_tracks.resize(targetCols);
@@ -247,8 +254,8 @@ void PaintLauncher(HWND hwnd)
 
     RECT client {};
     GetClientRect(hwnd, &client);
-    const int width = std::max<int>(client.right - client.left, 200);
-    const int height = std::max<int>(client.bottom - client.top, 120);
+    const int width = (std::max)(static_cast<int>(client.right - client.left), 200);
+    const int height = (std::max)(static_cast<int>(client.bottom - client.top), 120);
 
     HBRUSH bgBrush = CreateSolidBrush(RGB(34, 36, 40));
     FillRect(hdc, &client, bgBrush);
@@ -268,8 +275,8 @@ void PaintLauncher(HWND hwnd)
                   rcl::quantModeLabel(qMode), g_rt.lastBeatPos.load(std::memory_order_relaxed));
     DrawText(hdc, headerText, -1, &topBar, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-    const int numCols = std::max<int>(static_cast<int>(g_tracks.size()), 1);
-    const int colWidth = std::max((width - kSceneColWidth) / numCols, 72);
+    const int numCols = (std::max)(static_cast<int>(g_tracks.size()), 1);
+    const int colWidth = (std::max)((width - kSceneColWidth) / numCols, 72);
 
     RECT stopAllRect { 2, kHeaderHeight + 2, kSceneColWidth - 2, kHeaderHeight + kRowHeight - 2 };
     HBRUSH stopBrush = CreateSolidBrush(RGB(90, 52, 52));
@@ -337,9 +344,9 @@ void HandleLeftClick(HWND hwnd, int x, int y)
 {
     RECT client {};
     GetClientRect(hwnd, &client);
-    const int width = std::max<int>(client.right - client.left, 200);
-    const int numCols = std::max<int>(static_cast<int>(g_tracks.size()), 1);
-    const int colWidth = std::max((width - kSceneColWidth) / numCols, 72);
+    const int width = (std::max)(static_cast<int>(client.right - client.left), 200);
+    const int numCols = (std::max)(static_cast<int>(g_tracks.size()), 1);
+    const int colWidth = (std::max)((width - kSceneColWidth) / numCols, 72);
 
     if (y < kHeaderHeight)
     {
@@ -376,11 +383,7 @@ void HandleLeftClick(HWND hwnd, int x, int y)
     InvalidateRect(hwnd, nullptr, FALSE);
 }
 
-#ifdef _WIN32
 LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
-#else
-INT_PTR CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
-#endif
 {
     switch (msg)
     {
@@ -413,11 +416,7 @@ INT_PTR CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             return 0;
     }
 
-#ifdef _WIN32
     return DefWindowProc(hwnd, msg, wParam, lParam);
-#else
-    return 0;
-#endif
 }
 
 void ToggleLauncherWindow()
@@ -430,7 +429,22 @@ void ToggleLauncherWindow()
         return;
     }
 
-    g_dockHwnd = CreateDialogParam(g_hInst, nullptr, g_mainHwnd, LauncherWndProc, 0);
+    static bool classRegistered = false;
+    const char* kClassName = "ReaperClipLauncherWndClass";
+    if (!classRegistered)
+    {
+        WNDCLASS wc {};
+        wc.lpfnWndProc = LauncherWndProc;
+        wc.hInstance = g_hInst;
+        wc.lpszClassName = kClassName;
+        RegisterClass(&wc);
+        classRegistered = true;
+    }
+
+    g_dockHwnd = CreateWindowEx(0, kClassName, "Clip Launcher",
+                                WS_CHILD | WS_VISIBLE,
+                                0, 0, 640, 300,
+                                g_mainHwnd, nullptr, g_hInst, nullptr);
     if (g_dockHwnd)
     {
         DockWindowAddEx(g_dockHwnd, "Clip Launcher", "ReaperClipLauncherDock", true);

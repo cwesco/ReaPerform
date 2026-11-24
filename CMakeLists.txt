@@ -33,6 +33,7 @@ if(APPLE)
     target_compile_definitions(reaper_clip_launcher PRIVATE SWELL_PROVIDED_BY_APP)
     target_link_options(reaper_clip_launcher PRIVATE "-undefined" "dynamic_lookup")
 elseif(WIN32)
+    target_compile_definitions(reaper_clip_launcher PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     set_target_properties(reaper_clip_launcher PROPERTIES
         PREFIX ""
         SUFFIX ".dll"
