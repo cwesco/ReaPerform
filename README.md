@@ -8,7 +8,7 @@ A C++ REAPER extension providing a floating clip/scene launcher matrix with a lo
 reaper_clip_launcher/
 ├── .github/
 │   └── workflows/
-│       └── build.yml          # Multi-OS CI build (macOS universal, Windows x64, Linux)
+│       └── build.yml          # Multi-OS CI build (macOS arm64, Windows x64, Linux)
 ├── include/
 │   └── clip_launcher.h        # Quantisation math, grid state models, and lock-free sync structs
 ├── src/
@@ -44,5 +44,5 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DREAPER_SDK_DIR=sdk
 cmake --build build --config Release
 ```
 
-3. Install the resulting binary (`reaper_clip_launcher.dylib` on macOS, `reaper_clip_launcher.dll` on Windows, or `reaper_clip_launcher.so` on Linux) into REAPER's `UserPlugins` directory and restart REAPER.
+3. Install the resulting binary (`reaper_clip_launcher.dylib` on macOS arm64, `reaper_clip_launcher.dll` on Windows, or `reaper_clip_launcher.so` on Linux) into REAPER's `UserPlugins` directory and restart REAPER.
 4. Open **Clip Launcher** from the **Extensions** menu or from the Actions list (`?`) via **Clip Launcher: Toggle Floating Window**.

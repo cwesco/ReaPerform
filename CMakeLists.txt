@@ -25,7 +25,7 @@ if(APPLE)
     set_target_properties(reaper_clip_launcher PROPERTIES
         PREFIX ""
         SUFFIX ".dylib"
-        OSX_ARCHITECTURES "arm64;x86_64"
+        OSX_ARCHITECTURES "arm64"
     )
     target_compile_definitions(reaper_clip_launcher PRIVATE SWELL_PROVIDED_BY_APP)
     target_link_options(reaper_clip_launcher PRIVATE "-undefined" "dynamic_lookup")
