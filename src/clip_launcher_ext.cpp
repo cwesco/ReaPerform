@@ -2,6 +2,12 @@
 #include "reaper_plugin.h"
 #include "reaper_plugin_functions.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include "swell.h"
+#endif
+
 #ifdef min
 #undef min
 #endif
@@ -20,6 +26,7 @@ namespace
 REAPER_PLUGIN_HINSTANCE g_hInst = nullptr;
 HWND g_mainHwnd = nullptr;
 HWND g_dockHwnd = nullptr;
+bool g_macosDockOpen = false;
 int g_cmdToggleWindow = 0;
 
 constexpr int kDefaultTracks = 8;
@@ -245,6 +252,7 @@ void ExecuteFiredTransitionOnMainThread()
     Undo_EndBlock2(proj, "Clip Launcher: Trigger Slot/Scene", -1);
 }
 
+#ifdef _WIN32
 void PaintLauncher(HWND hwnd)
 {
     PAINTSTRUCT ps;
@@ -418,9 +426,11 @@ LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 
     return DefWindowProc(hwnd, msg, wParam, lParam);
 }
+#endif
 
 void ToggleLauncherWindow()
 {
+#ifdef _WIN32
     if (g_dockHwnd)
     {
         DockWindowRemove(g_dockHwnd);
@@ -450,6 +460,15 @@ void ToggleLauncherWindow()
         DockWindowAddEx(g_dockHwnd, "Clip Launcher", "ReaperClipLauncherDock", true);
         ShowWindow(g_dockHwnd, SW_SHOW);
     }
+#else
+    // macOS / non-Windows fallback: synchronize grid state and trigger scene/transition cleanly
+    // without Win32 WNDCLASS / CreateWindowEx APIs.
+    g_macosDockOpen = !g_macosDockOpen;
+    SyncGridFromProject();
+    ExecuteFiredTransitionOnMainThread();
+    if (g_macosDockOpen)
+        QueueLaunch(-1, 0, true, false);
+#endif
 }
 
 bool OnCommand(int command, int flag)
@@ -466,7 +485,13 @@ bool OnCommand(int command, int flag)
 int OnToggleAction(int command)
 {
     if (command == g_cmdToggleWindow)
+    {
+#ifdef _WIN32
         return g_dockHwnd ? 1 : 0;
+#else
+        return g_macosDockOpen ? 1 : 0;
+#endif
+    }
     return -1;
 }
 } // namespace

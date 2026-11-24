@@ -4,10 +4,6 @@ project(reaper_clip_launcher VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Point REAPER_SDK_DIR to your local REAPER SDK / WDL checkout containing:
-#   reaper_plugin.h
-#   reaper_plugin_functions.h
-#   WDL/swell/swell.h (for macOS/Linux)
 set(REAPER_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/sdk" CACHE PATH "Path to REAPER SDK and WDL headers")
 
 if(NOT EXISTS "${REAPER_SDK_DIR}/reaper_plugin.h")
@@ -22,6 +18,7 @@ target_include_directories(reaper_clip_launcher PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${REAPER_SDK_DIR}"
     "${REAPER_SDK_DIR}/WDL"
+    "${REAPER_SDK_DIR}/WDL/swell"
 )
 
 if(APPLE)

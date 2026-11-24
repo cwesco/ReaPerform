@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rcl
@@ -50,7 +51,6 @@ inline const char* quantModeLabel(QuantisationMode mode)
     return "1 Bar";
 }
 
-// Pure beat/loop launch offset calculation
 inline double computeLaunchOffsetBeats(double currentBeat,
                                        double quantStepBeats,
                                        std::optional<std::pair<double, double>> loopRangeBeats)
@@ -103,7 +103,7 @@ struct RealtimeSyncState
     std::atomic<uint64_t> firedSeq { 0 };
     std::atomic<int> reqTrack { -1 };
     std::atomic<int> reqSlot { -1 };
-    std::atomic<int> reqFlags { 0 }; // bit 0: scene, bit 1: stopAll
+    std::atomic<int> reqFlags { 0 };
     std::atomic<int> firedTrack { -1 };
     std::atomic<int> firedSlot { -1 };
     std::atomic<int> firedFlags { 0 };
