@@ -696,8 +696,7 @@ extern "C" __attribute__((visibility("default"))) int REAPER_PLUGIN_ENTRYPOINT(
 
     g_tracks.resize(kDefaultTracks);
 
-    g_cmdToggleWindow = static_cast<int>(reinterpret_cast<intptr_t>(
-        rec->Register("command_id", const_cast<char*>("REAPER_CLIP_LAUNCHER_TOGGLE"))));
+    g_cmdToggleWindow = rec->Register("command_id", const_cast<char*>("REAPER_CLIP_LAUNCHER_TOGGLE"));
 
     char cmdBuf[128];
     std::snprintf(cmdBuf, sizeof(cmdBuf), "command_id registered: %d", g_cmdToggleWindow);
