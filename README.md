@@ -1,6 +1,6 @@
 # REAPER Clip Launcher
 
-A C++ REAPER extension providing a clip/scene launcher matrix with a lock-free audio-thread beat quantisation hook.
+A C++ REAPER extension providing a floating clip/scene launcher matrix with a lock-free audio-thread beat quantisation hook.
 
 ## Repository Structure
 
@@ -12,7 +12,7 @@ reaper_clip_launcher/
 ├── include/
 │   └── clip_launcher.h        # Quantisation math, grid state models, and lock-free sync structs
 ├── src/
-│   └── clip_launcher_ext.cpp  # REAPER plugin entrypoint, audio hook, and platform UI/action logic
+│   └── clip_launcher_ext.cpp  # REAPER plugin entrypoint, audio hook, menu hook, and floating UI
 ├── .gitignore
 ├── CMakeLists.txt
 ├── CONTRIBUTING.md
@@ -45,4 +45,4 @@ cmake --build build --config Release
 ```
 
 3. Install the resulting binary (`reaper_clip_launcher.dylib` on macOS, `reaper_clip_launcher.dll` on Windows, or `reaper_clip_launcher.so` on Linux) into REAPER's `UserPlugins` directory and restart REAPER.
-4. Open the Actions list (`?`) and run **Clip Launcher: Toggle Dockable Window**.
+4. Open **Clip Launcher** from the **Extensions** menu or from the Actions list (`?`) via **Clip Launcher: Toggle Floating Window**.

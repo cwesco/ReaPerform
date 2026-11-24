@@ -25,8 +25,7 @@ namespace
 {
 REAPER_PLUGIN_HINSTANCE g_hInst = nullptr;
 HWND g_mainHwnd = nullptr;
-HWND g_dockHwnd = nullptr;
-bool g_macosDockOpen = false;
+HWND g_launcherHwnd = nullptr;
 int g_cmdToggleWindow = 0;
 
 constexpr int kDefaultTracks = 8;
@@ -35,6 +34,7 @@ constexpr int kHeaderHeight = 42;
 constexpr int kRowHeight = 28;
 constexpr int kSceneColWidth = 96;
 constexpr int kTimerId = 101;
+constexpr const char* kWndClassName = "ReaperClipLauncherFloatingWndClass";
 
 rcl::RealtimeSyncState g_rt;
 std::vector<rcl::TrackColumnModel> g_tracks;
@@ -252,7 +252,6 @@ void ExecuteFiredTransitionOnMainThread()
     Undo_EndBlock2(proj, "Clip Launcher: Trigger Slot/Scene", -1);
 }
 
-#ifdef _WIN32
 void PaintLauncher(HWND hwnd)
 {
     PAINTSTRUCT ps;
@@ -418,57 +417,85 @@ LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             PaintLauncher(hwnd);
             return 0;
 
+        case WM_CLOSE:
+            DestroyWindow(hwnd);
+            return 0;
+
         case WM_DESTROY:
             KillTimer(hwnd, kTimerId);
-            g_dockHwnd = nullptr;
+            if (hwnd == g_launcherHwnd)
+                g_launcherHwnd = nullptr;
             return 0;
     }
 
-    return DefWindowProc(hwnd, msg, wParam, lParam);
-}
-#endif
-
-void ToggleLauncherWindow()
-{
 #ifdef _WIN32
-    if (g_dockHwnd)
-    {
-        DockWindowRemove(g_dockHwnd);
-        DestroyWindow(g_dockHwnd);
-        g_dockHwnd = nullptr;
-        return;
-    }
+    return DefWindowProc(hwnd, msg, wParam, lParam);
+#else
+    return SWELL_DefWindowProc(hwnd, msg, wParam, lParam);
+#endif
+}
 
+HWND EnsureMainHwnd()
+{
+    if (!g_mainHwnd)
+        g_mainHwnd = GetMainHwnd();
+    return g_mainHwnd;
+}
+
+HWND CreateFloatingLauncherWindow()
+{
+    HWND owner = EnsureMainHwnd();
+    const int x = 140;
+    const int y = 120;
+    const int w = 720;
+    const int h = kHeaderHeight + (kDefaultScenes + 1) * kRowHeight + 12;
+
+#ifdef _WIN32
     static bool classRegistered = false;
-    const char* kClassName = "ReaperClipLauncherWndClass";
     if (!classRegistered)
     {
         WNDCLASS wc {};
         wc.lpfnWndProc = LauncherWndProc;
         wc.hInstance = g_hInst;
-        wc.lpszClassName = kClassName;
+        wc.lpszClassName = kWndClassName;
         RegisterClass(&wc);
         classRegistered = true;
     }
-
-    g_dockHwnd = CreateWindowEx(0, kClassName, "Clip Launcher",
-                                WS_CHILD | WS_VISIBLE,
-                                0, 0, 640, 300,
-                                g_mainHwnd, nullptr, g_hInst, nullptr);
-    if (g_dockHwnd)
-    {
-        DockWindowAddEx(g_dockHwnd, "Clip Launcher", "ReaperClipLauncherDock", true);
-        ShowWindow(g_dockHwnd, SW_SHOW);
-    }
+    return CreateWindowEx(WS_EX_TOOLWINDOW, kWndClassName, "Clip Launcher",
+                          WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE,
+                          x, y, w, h,
+                          owner, nullptr, g_hInst, nullptr);
 #else
-    // macOS / non-Windows fallback: synchronize grid state and trigger scene/transition cleanly
-    // without Win32 WNDCLASS / CreateWindowEx APIs.
-    g_macosDockOpen = !g_macosDockOpen;
-    SyncGridFromProject();
-    ExecuteFiredTransitionOnMainThread();
-    if (g_macosDockOpen)
-        QueueLaunch(-1, 0, true, false);
+    static bool swellClassRegistered = false;
+    if (!swellClassRegistered)
+    {
+        SWELL_RegisterClass(kWndClassName, LauncherWndProc, g_hInst);
+        swellClassRegistered = true;
+    }
+    return SWELL_CreateWindowEx(0, kWndClassName, "Clip Launcher",
+                                WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE,
+                                x, y, w, h,
+                                owner, nullptr, g_hInst, nullptr);
 #endif
+}
+
+void ToggleLauncherWindow()
+{
+    if (g_launcherHwnd)
+    {
+        DestroyWindow(g_launcherHwnd);
+        g_launcherHwnd = nullptr;
+        return;
+    }
+
+    SyncGridFromProject();
+    g_launcherHwnd = CreateFloatingLauncherWindow();
+    if (g_launcherHwnd)
+    {
+        ShowWindow(g_launcherHwnd, SW_SHOW);
+        SetForegroundWindow(g_launcherHwnd);
+        InvalidateRect(g_launcherHwnd, nullptr, FALSE);
+    }
 }
 
 bool OnCommand(int command, int flag)
@@ -485,14 +512,24 @@ bool OnCommand(int command, int flag)
 int OnToggleAction(int command)
 {
     if (command == g_cmdToggleWindow)
-    {
-#ifdef _WIN32
-        return g_dockHwnd ? 1 : 0;
-#else
-        return g_macosDockOpen ? 1 : 0;
-#endif
-    }
+        return g_launcherHwnd ? 1 : 0;
     return -1;
+}
+
+bool OnHookCustomMenu(const char* menustr, HMENU hMenu, int flag)
+{
+    (void)flag;
+    if (!menustr || !hMenu || g_cmdToggleWindow == 0)
+        return false;
+
+    if (std::strcmp(menustr, "Main extensions") == 0 || std::strcmp(menustr, "Extensions") == 0)
+    {
+        const UINT state = g_launcherHwnd ? MF_CHECKED : MF_UNCHECKED;
+        InsertMenu(hMenu, -1, MF_BYPOSITION | MF_STRING | state,
+                   static_cast<UINT_PTR>(g_cmdToggleWindow), "Clip Launcher");
+        return true;
+    }
+    return false;
 }
 } // namespace
 
@@ -503,6 +540,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(
 
     if (!rec)
     {
+        plugin_register("-hookcustommenu", reinterpret_cast<void*>(&OnHookCustomMenu));
         plugin_register("-hookcommand", reinterpret_cast<void*>(&OnCommand));
         plugin_register("-toggleaction", reinterpret_cast<void*>(&OnToggleAction));
         plugin_register("-audiohook", reinterpret_cast<void*>(&OnAudioBuffer));
@@ -520,9 +558,13 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(
     g_tracks.resize(kDefaultTracks);
 
     g_cmdToggleWindow = rec->Register("command_id", const_cast<char*>("REAPER_CLIP_LAUNCHER_TOGGLE"));
-    custom_action_register_t act { 0, "REAPER_CLIP_LAUNCHER_TOGGLE", "Clip Launcher: Toggle Dockable Window", nullptr };
+    custom_action_register_t act { 0, "REAPER_CLIP_LAUNCHER_TOGGLE", "Clip Launcher: Toggle Floating Window", nullptr };
     rec->Register("custom_action", &act);
 
+    if (AddExtensionsMainMenu)
+        AddExtensionsMainMenu();
+
+    rec->Register("hookcustommenu", reinterpret_cast<void*>(&OnHookCustomMenu));
     rec->Register("hookcommand", reinterpret_cast<void*>(&OnCommand));
     rec->Register("toggleaction", reinterpret_cast<void*>(&OnToggleAction));
     rec->Register("audiohook", reinterpret_cast<void*>(&OnAudioBuffer));
