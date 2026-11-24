@@ -1,0 +1,52 @@
+name: Build REAPER Clip Launcher
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            artifact_name: reaper_clip_launcher-macos-universal
+            ext_file: build/reaper_clip_launcher.dylib
+          - os: windows-latest
+            artifact_name: reaper_clip_launcher-windows-x64
+            ext_file: build/Release/reaper_clip_launcher.dll
+          - os: ubuntu-latest
+            artifact_name: reaper_clip_launcher-linux-x86_64
+            ext_file: build/reaper_clip_launcher.so
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch REAPER SDK & WDL headers
+        shell: bash
+        run: |
+          mkdir -p sdk
+          git clone --depth 1 https://github.com/justinfrankel/reaper-sdk.git /tmp/reaper-sdk
+          git clone --depth 1 https://github.com/justinfrankel/WDL.git /tmp/WDL
+          cp -r /tmp/reaper-sdk/sdk/* sdk/
+          mkdir -p sdk/WDL
+          cp -r /tmp/WDL/WDL/* sdk/WDL/
+
+      - name: Configure CMake
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DREAPER_SDK_DIR=sdk
+
+      - name: Build extension
+        run: cmake --build build --config Release
+
+      - name: Upload compiled plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.ext_file }}
