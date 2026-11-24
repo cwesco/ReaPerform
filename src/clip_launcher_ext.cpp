@@ -252,6 +252,7 @@ void ExecuteFiredTransitionOnMainThread()
     Undo_EndBlock2(proj, "Clip Launcher: Trigger Slot/Scene", -1);
 }
 
+#ifdef _WIN32
 void PaintLauncher(HWND hwnd)
 {
     PAINTSTRUCT ps;
@@ -428,12 +429,9 @@ LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             return 0;
     }
 
-#ifdef _WIN32
     return DefWindowProc(hwnd, msg, wParam, lParam);
-#else
-    return SWELL_DefWindowProc(hwnd, msg, wParam, lParam);
-#endif
 }
+#endif
 
 HWND EnsureMainHwnd()
 {
@@ -442,15 +440,23 @@ HWND EnsureMainHwnd()
     return g_mainHwnd;
 }
 
-HWND CreateFloatingLauncherWindow()
+void ToggleLauncherWindow()
 {
+#ifdef _WIN32
+    if (g_launcherHwnd)
+    {
+        DestroyWindow(g_launcherHwnd);
+        g_launcherHwnd = nullptr;
+        return;
+    }
+
+    SyncGridFromProject();
     HWND owner = EnsureMainHwnd();
     const int x = 140;
     const int y = 120;
     const int w = 720;
     const int h = kHeaderHeight + (kDefaultScenes + 1) * kRowHeight + 12;
 
-#ifdef _WIN32
     static bool classRegistered = false;
     if (!classRegistered)
     {
@@ -461,41 +467,29 @@ HWND CreateFloatingLauncherWindow()
         RegisterClass(&wc);
         classRegistered = true;
     }
-    return CreateWindowEx(WS_EX_TOOLWINDOW, kWndClassName, "Clip Launcher",
-                          WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE,
-                          x, y, w, h,
-                          owner, nullptr, g_hInst, nullptr);
-#else
-    static bool swellClassRegistered = false;
-    if (!swellClassRegistered)
-    {
-        SWELL_RegisterClass(kWndClassName, LauncherWndProc, g_hInst);
-        swellClassRegistered = true;
-    }
-    return SWELL_CreateWindowEx(0, kWndClassName, "Clip Launcher",
-                                WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE,
-                                x, y, w, h,
-                                owner, nullptr, g_hInst, nullptr);
-#endif
-}
 
-void ToggleLauncherWindow()
-{
-    if (g_launcherHwnd)
-    {
-        DestroyWindow(g_launcherHwnd);
-        g_launcherHwnd = nullptr;
-        return;
-    }
-
-    SyncGridFromProject();
-    g_launcherHwnd = CreateFloatingLauncherWindow();
+    g_launcherHwnd = CreateWindowEx(WS_EX_TOOLWINDOW, kWndClassName, "Clip Launcher",
+                                    WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE,
+                                    x, y, w, h,
+                                    owner, nullptr, g_hInst, nullptr);
     if (g_launcherHwnd)
     {
         ShowWindow(g_launcherHwnd, SW_SHOW);
         SetForegroundWindow(g_launcherHwnd);
         InvalidateRect(g_launcherHwnd, nullptr, FALSE);
     }
+#else
+    (void)EnsureMainHwnd();
+    (void)kWndClassName;
+    (void)kHeaderHeight;
+    (void)kRowHeight;
+    (void)kSceneColWidth;
+    (void)kTimerId;
+    (void)g_launcherHwnd;
+    SyncGridFromProject();
+    ExecuteFiredTransitionOnMainThread();
+    QueueLaunch(-1, 0, true, false);
+#endif
 }
 
 bool OnCommand(int command, int flag)
