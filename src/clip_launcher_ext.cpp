@@ -1,0 +1,492 @@
+#define REAPERAPI_IMPLEMENT
+#include "reaper_plugin.h"
+#include "reaper_plugin_functions.h"
+
+#include "clip_launcher.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+namespace
+{
+REAPER_PLUGIN_HINSTANCE g_hInst = nullptr;
+HWND g_mainHwnd = nullptr;
+HWND g_dockHwnd = nullptr;
+int g_cmdToggleWindow = 0;
+
+constexpr int kDefaultTracks = 8;
+constexpr int kDefaultScenes = 8;
+constexpr int kHeaderHeight = 42;
+constexpr int kRowHeight = 28;
+constexpr int kSceneColWidth = 96;
+constexpr int kTimerId = 101;
+
+rcl::RealtimeSyncState g_rt;
+std::vector<rcl::TrackColumnModel> g_tracks;
+uint64_t g_lastHandledRequestSeq = 0;
+uint64_t g_lastHandledFiredSeq = 0;
+
+ReaProject* ActiveProject()
+{
+    return EnumProjects(-1, nullptr, 0);
+}
+
+void SyncGridFromProject()
+{
+    ReaProject* proj = ActiveProject();
+    const int numTracks = std::min(CountTracks(proj), 32);
+    const int targetCols = std::max(numTracks, 1);
+
+    if (static_cast<int>(g_tracks.size()) != targetCols)
+        g_tracks.resize(targetCols);
+
+    for (int t = 0; t < targetCols; ++t)
+    {
+        auto& col = g_tracks[t];
+        col.trackIndex = t;
+        if (static_cast<int>(col.slots.size()) != kDefaultScenes)
+            col.slots.resize(kDefaultScenes);
+
+        MediaTrack* tr = GetTrack(proj, t);
+        if (!tr)
+        {
+            col.name = "Track " + std::to_string(t + 1);
+            for (int s = 0; s < kDefaultScenes; ++s)
+            {
+                col.slots[s].name.clear();
+                col.slots[s].itemIndex = -1;
+            }
+            continue;
+        }
+
+        char buf[128] = {};
+        GetSetMediaTrackInfo_String(tr, "P_NAME", buf, false);
+        col.name = (buf[0] != '\0') ? std::string(buf) : ("Track " + std::to_string(t + 1));
+
+        const int numItems = CountTrackMediaItems(tr);
+        for (int s = 0; s < kDefaultScenes; ++s)
+        {
+            auto& slot = col.slots[s];
+            if (s < numItems)
+            {
+                MediaItem* item = GetTrackMediaItem(tr, s);
+                MediaItem_Take* take = item ? GetActiveTake(item) : nullptr;
+                char takeName[128] = {};
+                if (take)
+                    GetSetMediaItemTakeInfo_String(take, "P_NAME", takeName, false);
+
+                slot.itemIndex = s;
+                slot.name = (takeName[0] != '\0') ? std::string(takeName) : ("Clip " + std::to_string(s + 1));
+            }
+            else
+            {
+                slot.itemIndex = -1;
+                slot.name.clear();
+            }
+        }
+    }
+}
+
+void QueueLaunch(int trackIdx, int slotIdx, bool isScene, bool isStopAll)
+{
+    ReaProject* proj = ActiveProject();
+
+    for (int t = 0; t < static_cast<int>(g_tracks.size()); ++t)
+    {
+        if (!isStopAll && !isScene && t != trackIdx)
+            continue;
+
+        for (int s = 0; s < static_cast<int>(g_tracks[t].slots.size()); ++s)
+        {
+            auto& slot = g_tracks[t].slots[s];
+            slot.playQueued = false;
+            slot.stopQueued = false;
+
+            if (isStopAll)
+            {
+                if (slot.isPlaying)
+                    slot.stopQueued = true;
+            }
+            else if (slotIdx < 0)
+            {
+                if (slot.isPlaying)
+                    slot.stopQueued = true;
+            }
+            else if (s == slotIdx && slot.itemIndex >= 0)
+            {
+                slot.playQueued = true;
+            }
+            else if (slot.isPlaying)
+            {
+                slot.stopQueued = true;
+            }
+        }
+    }
+
+    if ((GetPlayStateEx(proj) & 1) == 0 && !isStopAll && slotIdx >= 0)
+    {
+        const double curPos = GetCursorPositionEx(proj);
+        int measures = 0;
+        TimeMap2_timeToBeats(proj, curPos, &measures, nullptr, nullptr, nullptr);
+        const double barStart = TimeMap2_beatsToTime(proj, 0.0, &measures);
+        SetEditCurPos2(proj, barStart, true, false);
+        CSurf_OnPlay();
+    }
+
+    const int flags = (isScene ? 1 : 0) | (isStopAll ? 2 : 0);
+    g_rt.reqTrack.store(trackIdx, std::memory_order_relaxed);
+    g_rt.reqSlot.store(slotIdx, std::memory_order_relaxed);
+    g_rt.reqFlags.store(flags, std::memory_order_relaxed);
+    g_rt.requestSeq.fetch_add(1, std::memory_order_release);
+}
+
+void OnAudioBuffer(bool isPostProc, int numFrames, int numChannels,
+                   double srate, double* buffer, double* sampleClock,
+                   double* projTime, int* isPlaying, double* tempoOut,
+                   int* ppsOut, int* isRecording)
+{
+    (void)isPostProc;
+    (void)numChannels;
+    (void)buffer;
+    (void)sampleClock;
+    (void)ppsOut;
+    (void)isRecording;
+
+    if (!projTime || !tempoOut || srate <= 0.0 || *tempoOut <= 0.0)
+        return;
+
+    const double beatsPerSec = (*tempoOut) / 60.0;
+    const double curBeat = (*projTime) * beatsPerSec;
+    g_rt.lastBeatPos.store(curBeat, std::memory_order_relaxed);
+
+    const uint64_t reqSeq = g_rt.requestSeq.load(std::memory_order_acquire);
+    if (reqSeq == g_lastHandledRequestSeq)
+        return;
+
+    const auto qMode = static_cast<rcl::QuantisationMode>(g_rt.quantMode.load(std::memory_order_relaxed));
+    const double qBeats = rcl::quantBeatsForMode(qMode, 4.0);
+    const double blockBeats = (static_cast<double>(numFrames) / srate) * beatsPerSec;
+
+    bool shouldFire = false;
+    if (qBeats <= 0.0 || !isPlaying || ((*isPlaying & 1) == 0))
+    {
+        shouldFire = true;
+    }
+    else
+    {
+        const double offset = rcl::computeLaunchOffsetBeats(curBeat, qBeats, std::nullopt);
+        g_rt.targetBeatPos.store(curBeat + offset, std::memory_order_relaxed);
+        if (offset <= blockBeats)
+            shouldFire = true;
+    }
+
+    if (shouldFire)
+    {
+        g_lastHandledRequestSeq = reqSeq;
+        g_rt.firedTrack.store(g_rt.reqTrack.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        g_rt.firedSlot.store(g_rt.reqSlot.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        g_rt.firedFlags.store(g_rt.reqFlags.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        g_rt.targetBeatPos.store(-1.0, std::memory_order_relaxed);
+        g_rt.firedSeq.fetch_add(1, std::memory_order_release);
+    }
+}
+
+void ExecuteFiredTransitionOnMainThread()
+{
+    const uint64_t firedSeq = g_rt.firedSeq.load(std::memory_order_acquire);
+    if (firedSeq == g_lastHandledFiredSeq)
+        return;
+
+    g_lastHandledFiredSeq = firedSeq;
+
+    const int targetTrack = g_rt.firedTrack.load(std::memory_order_relaxed);
+    const int targetSlot = g_rt.firedSlot.load(std::memory_order_relaxed);
+    const int flags = g_rt.firedFlags.load(std::memory_order_relaxed);
+    const bool isScene = (flags & 1) != 0;
+    const bool isStopAll = (flags & 2) != 0;
+
+    ReaProject* proj = ActiveProject();
+    Undo_BeginBlock2(proj);
+
+    for (int t = 0; t < static_cast<int>(g_tracks.size()); ++t)
+    {
+        if (!isStopAll && !isScene && t != targetTrack)
+            continue;
+
+        MediaTrack* tr = GetTrack(proj, t);
+        const int numItems = tr ? CountTrackMediaItems(tr) : 0;
+
+        for (int s = 0; s < static_cast<int>(g_tracks[t].slots.size()); ++s)
+        {
+            auto& slot = g_tracks[t].slots[s];
+            slot.playQueued = false;
+            slot.stopQueued = false;
+
+            const bool activate = (!isStopAll && targetSlot >= 0 && s == targetSlot && slot.itemIndex >= 0);
+            slot.isPlaying = activate;
+
+            if (tr && s < numItems)
+            {
+                if (MediaItem* item = GetTrackMediaItem(tr, s))
+                    SetMediaItemInfo_Value(item, "B_MUTE", activate ? 0.0 : 1.0);
+            }
+        }
+    }
+
+    UpdateArrange();
+    Undo_EndBlock2(proj, "Clip Launcher: Trigger Slot/Scene", -1);
+}
+
+void PaintLauncher(HWND hwnd)
+{
+    PAINTSTRUCT ps;
+    HDC hdc = BeginPaint(hwnd, &ps);
+    if (!hdc)
+        return;
+
+    RECT client {};
+    GetClientRect(hwnd, &client);
+    const int width = std::max<int>(client.right - client.left, 200);
+    const int height = std::max<int>(client.bottom - client.top, 120);
+
+    HBRUSH bgBrush = CreateSolidBrush(RGB(34, 36, 40));
+    FillRect(hdc, &client, bgBrush);
+    DeleteObject(bgBrush);
+
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, RGB(235, 238, 242));
+
+    RECT topBar { 0, 0, width, kHeaderHeight };
+    HBRUSH topBrush = CreateSolidBrush(RGB(46, 49, 55));
+    FillRect(hdc, &topBar, topBrush);
+    DeleteObject(topBrush);
+
+    const auto qMode = static_cast<rcl::QuantisationMode>(g_rt.quantMode.load(std::memory_order_relaxed));
+    char headerText[160];
+    std::snprintf(headerText, sizeof(headerText), "  Clip Launcher  |  Quant: %s (click to cycle)  |  Beat: %.2f",
+                  rcl::quantModeLabel(qMode), g_rt.lastBeatPos.load(std::memory_order_relaxed));
+    DrawText(hdc, headerText, -1, &topBar, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    const int numCols = std::max<int>(static_cast<int>(g_tracks.size()), 1);
+    const int colWidth = std::max((width - kSceneColWidth) / numCols, 72);
+
+    RECT stopAllRect { 2, kHeaderHeight + 2, kSceneColWidth - 2, kHeaderHeight + kRowHeight - 2 };
+    HBRUSH stopBrush = CreateSolidBrush(RGB(90, 52, 52));
+    FillRect(hdc, &stopAllRect, stopBrush);
+    DeleteObject(stopBrush);
+    DrawText(hdc, "Stop All", -1, &stopAllRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    for (int s = 0; s < kDefaultScenes; ++s)
+    {
+        const int y = kHeaderHeight + (s + 1) * kRowHeight;
+        RECT sceneRect { 2, y + 2, kSceneColWidth - 2, y + kRowHeight - 2 };
+        HBRUSH scBrush = CreateSolidBrush(RGB(56, 60, 68));
+        FillRect(hdc, &sceneRect, scBrush);
+        DeleteObject(scBrush);
+
+        char scLabel[32];
+        std::snprintf(scLabel, sizeof(scLabel), "> Scene %d", s + 1);
+        DrawText(hdc, scLabel, -1, &sceneRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    for (int t = 0; t < static_cast<int>(g_tracks.size()); ++t)
+    {
+        const int x = kSceneColWidth + t * colWidth;
+        RECT trHdr { x + 2, kHeaderHeight + 2, x + colWidth - 2, kHeaderHeight + kRowHeight - 2 };
+        HBRUSH hdrBrush = CreateSolidBrush(RGB(52, 56, 64));
+        FillRect(hdc, &trHdr, hdrBrush);
+        DeleteObject(hdrBrush);
+
+        std::string hdr = "[x] " + g_tracks[t].name;
+        DrawText(hdc, hdr.c_str(), -1, &trHdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+        for (int s = 0; s < static_cast<int>(g_tracks[t].slots.size()); ++s)
+        {
+            const auto& slot = g_tracks[t].slots[s];
+            const int y = kHeaderHeight + (s + 1) * kRowHeight;
+            RECT cellRect { x + 2, y + 2, x + colWidth - 2, y + kRowHeight - 2 };
+
+            COLORREF cellColor = RGB(42, 45, 50);
+            if (slot.playQueued)
+                cellColor = RGB(214, 134, 42);
+            else if (slot.stopQueued)
+                cellColor = RGB(74, 128, 204);
+            else if (slot.isPlaying)
+                cellColor = RGB(66, 174, 96);
+            else if (slot.itemIndex >= 0)
+                cellColor = RGB(68, 76, 88);
+
+            HBRUSH cellBrush = CreateSolidBrush(cellColor);
+            FillRect(hdc, &cellRect, cellBrush);
+            DeleteObject(cellBrush);
+
+            if (slot.itemIndex >= 0)
+            {
+                std::string label = "> " + slot.name;
+                DrawText(hdc, label.c_str(), -1, &cellRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
+        }
+    }
+
+    (void)height;
+    EndPaint(hwnd, &ps);
+}
+
+void HandleLeftClick(HWND hwnd, int x, int y)
+{
+    RECT client {};
+    GetClientRect(hwnd, &client);
+    const int width = std::max<int>(client.right - client.left, 200);
+    const int numCols = std::max<int>(static_cast<int>(g_tracks.size()), 1);
+    const int colWidth = std::max((width - kSceneColWidth) / numCols, 72);
+
+    if (y < kHeaderHeight)
+    {
+        const int cur = g_rt.quantMode.load(std::memory_order_relaxed);
+        const int next = (cur + 1) % 7;
+        g_rt.quantMode.store(next, std::memory_order_relaxed);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return;
+    }
+
+    const int row = (y - kHeaderHeight) / kRowHeight;
+    if (row < 0 || row > kDefaultScenes)
+        return;
+
+    if (x < kSceneColWidth)
+    {
+        if (row == 0)
+            QueueLaunch(-1, -1, false, true);
+        else
+            QueueLaunch(-1, row - 1, true, false);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return;
+    }
+
+    const int trackIdx = (x - kSceneColWidth) / colWidth;
+    if (trackIdx < 0 || trackIdx >= static_cast<int>(g_tracks.size()))
+        return;
+
+    if (row == 0)
+        QueueLaunch(trackIdx, -1, false, false);
+    else
+        QueueLaunch(trackIdx, row - 1, false, false);
+
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+#ifdef _WIN32
+LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+#else
+INT_PTR CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+#endif
+{
+    switch (msg)
+    {
+        case WM_CREATE:
+            SyncGridFromProject();
+            SetTimer(hwnd, kTimerId, 40, nullptr);
+            return 0;
+
+        case WM_TIMER:
+            if (wParam == kTimerId)
+            {
+                SyncGridFromProject();
+                ExecuteFiredTransitionOnMainThread();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+
+        case WM_LBUTTONDOWN:
+            HandleLeftClick(hwnd, static_cast<int>(static_cast<short>(LOWORD(lParam))),
+                            static_cast<int>(static_cast<short>(HIWORD(lParam))));
+            return 0;
+
+        case WM_PAINT:
+            PaintLauncher(hwnd);
+            return 0;
+
+        case WM_DESTROY:
+            KillTimer(hwnd, kTimerId);
+            g_dockHwnd = nullptr;
+            return 0;
+    }
+
+#ifdef _WIN32
+    return DefWindowProc(hwnd, msg, wParam, lParam);
+#else
+    return 0;
+#endif
+}
+
+void ToggleLauncherWindow()
+{
+    if (g_dockHwnd)
+    {
+        DockWindowRemove(g_dockHwnd);
+        DestroyWindow(g_dockHwnd);
+        g_dockHwnd = nullptr;
+        return;
+    }
+
+    g_dockHwnd = CreateDialogParam(g_hInst, nullptr, g_mainHwnd, LauncherWndProc, 0);
+    if (g_dockHwnd)
+    {
+        DockWindowAddEx(g_dockHwnd, "Clip Launcher", "ReaperClipLauncherDock", true);
+        ShowWindow(g_dockHwnd, SW_SHOW);
+    }
+}
+
+bool OnCommand(int command, int flag)
+{
+    (void)flag;
+    if (command == g_cmdToggleWindow)
+    {
+        ToggleLauncherWindow();
+        return true;
+    }
+    return false;
+}
+
+int OnToggleAction(int command)
+{
+    if (command == g_cmdToggleWindow)
+        return g_dockHwnd ? 1 : 0;
+    return -1;
+}
+} // namespace
+
+extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(
+    REAPER_PLUGIN_HINSTANCE hInstance, reaper_plugin_info_t* rec)
+{
+    g_hInst = hInstance;
+
+    if (!rec)
+    {
+        plugin_register("-hookcommand", reinterpret_cast<void*>(&OnCommand));
+        plugin_register("-toggleaction", reinterpret_cast<void*>(&OnToggleAction));
+        plugin_register("-audiohook", reinterpret_cast<void*>(&OnAudioBuffer));
+        return 0;
+    }
+
+    if (rec->caller_version != REAPER_PLUGIN_VERSION || !rec->GetFunc)
+        return 0;
+
+    g_mainHwnd = rec->hwnd_main;
+
+    if (REAPERAPI_LoadAPI(rec->GetFunc) > 0)
+        return 0;
+
+    g_tracks.resize(kDefaultTracks);
+
+    g_cmdToggleWindow = rec->Register("command_id", const_cast<char*>("REAPER_CLIP_LAUNCHER_TOGGLE"));
+    custom_action_register_t act { 0, "REAPER_CLIP_LAUNCHER_TOGGLE", "Clip Launcher: Toggle Dockable Window", nullptr };
+    rec->Register("custom_action", &act);
+
+    rec->Register("hookcommand", reinterpret_cast<void*>(&OnCommand));
+    rec->Register("toggleaction", reinterpret_cast<void*>(&OnToggleAction));
+    rec->Register("audiohook", reinterpret_cast<void*>(&OnAudioBuffer));
+
+    return 1;
+}
