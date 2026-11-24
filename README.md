@@ -44,5 +44,5 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DREAPER_SDK_DIR=sdk
 cmake --build build --config Release
 ```
 
-3. Install the resulting binary (`reaper_clip_launcher.dylib` on macOS arm64, `reaper_clip_launcher.dll` on Windows, or `reaper_clip_launcher.so` on Linux) into REAPER's `UserPlugins` directory and restart REAPER.
+3. Install the resulting binary (`reaper_clip_launcher.dylib` on macOS arm64, `reaper_clip_launcher.dll` on Windows, or `reaper_clip_launcher.so` on Linux) into REAPER's `UserPlugins` directory, clear any macOS quarantine attribute (`xattr -d com.apple.quarantine ~/Library/Application\ Support/REAPER/UserPlugins/reaper_clip_launcher.dylib`), and restart REAPER.
 4. Open **Clip Launcher** from the **Extensions** menu or from the Actions list (`?`) via **Clip Launcher: Toggle Floating Window**.

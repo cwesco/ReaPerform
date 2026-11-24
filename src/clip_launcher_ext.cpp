@@ -20,13 +20,16 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace
 {
 REAPER_PLUGIN_HINSTANCE g_hInst = nullptr;
 HWND g_mainHwnd = nullptr;
 HWND g_launcherHwnd = nullptr;
+bool g_launcherActive = false;
 int g_cmdToggleWindow = 0;
+gaccel_register_t g_accelToggleWindow {};
 
 constexpr int kDefaultTracks = 8;
 constexpr int kDefaultScenes = 8;
@@ -426,6 +429,7 @@ LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             KillTimer(hwnd, kTimerId);
             if (hwnd == g_launcherHwnd)
                 g_launcherHwnd = nullptr;
+            g_launcherActive = false;
             return 0;
     }
 
@@ -435,7 +439,7 @@ LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 
 HWND EnsureMainHwnd()
 {
-    if (!g_mainHwnd)
+    if (!g_mainHwnd && GetMainHwnd)
         g_mainHwnd = GetMainHwnd();
     return g_mainHwnd;
 }
@@ -447,6 +451,7 @@ void ToggleLauncherWindow()
     {
         DestroyWindow(g_launcherHwnd);
         g_launcherHwnd = nullptr;
+        g_launcherActive = false;
         return;
     }
 
@@ -474,6 +479,7 @@ void ToggleLauncherWindow()
                                     owner, nullptr, g_hInst, nullptr);
     if (g_launcherHwnd)
     {
+        g_launcherActive = true;
         ShowWindow(g_launcherHwnd, SW_SHOW);
         SetForegroundWindow(g_launcherHwnd);
         InvalidateRect(g_launcherHwnd, nullptr, FALSE);
@@ -486,16 +492,28 @@ void ToggleLauncherWindow()
     (void)kSceneColWidth;
     (void)kTimerId;
     (void)g_launcherHwnd;
+    g_launcherActive = !g_launcherActive;
     SyncGridFromProject();
     ExecuteFiredTransitionOnMainThread();
-    QueueLaunch(-1, 0, true, false);
+
+    const auto qMode = static_cast<rcl::QuantisationMode>(g_rt.quantMode.load(std::memory_order_relaxed));
+    const int nextQuant = (static_cast<int>(qMode) + 1) % 7;
+    g_rt.quantMode.store(nextQuant, std::memory_order_relaxed);
+    QueueLaunch(-1, g_launcherActive ? 0 : -1, true, !g_launcherActive);
+
+    if (ShowConsoleMsg)
+    {
+        std::string msg = "Clip Launcher (" + std::string(g_launcherActive ? "Active" : "Standby") +
+                          ") | Quant: " + std::string(rcl::quantModeLabel(static_cast<rcl::QuantisationMode>(nextQuant))) + "\n";
+        ShowConsoleMsg(msg.c_str());
+    }
 #endif
 }
 
 bool OnCommand(int command, int flag)
 {
     (void)flag;
-    if (command == g_cmdToggleWindow)
+    if (command != 0 && command == g_cmdToggleWindow)
     {
         ToggleLauncherWindow();
         return true;
@@ -505,8 +523,14 @@ bool OnCommand(int command, int flag)
 
 int OnToggleAction(int command)
 {
-    if (command == g_cmdToggleWindow)
+    if (command != 0 && command == g_cmdToggleWindow)
+    {
+#ifdef _WIN32
         return g_launcherHwnd ? 1 : 0;
+#else
+        return g_launcherActive ? 1 : 0;
+#endif
+    }
     return -1;
 }
 
@@ -518,7 +542,12 @@ bool OnHookCustomMenu(const char* menustr, HMENU hMenu, int flag)
 
     if (std::strcmp(menustr, "Main extensions") == 0 || std::strcmp(menustr, "Extensions") == 0)
     {
-        const UINT state = g_launcherHwnd ? MF_CHECKED : MF_UNCHECKED;
+#ifdef _WIN32
+        const bool isChecked = (g_launcherHwnd != nullptr);
+#else
+        const bool isChecked = g_launcherActive;
+#endif
+        const UINT state = isChecked ? MF_CHECKED : MF_UNCHECKED;
         InsertMenu(hMenu, -1, MF_BYPOSITION | MF_STRING | state,
                    static_cast<UINT_PTR>(g_cmdToggleWindow), "Clip Launcher");
         return true;
@@ -538,22 +567,30 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(
         plugin_register("-hookcommand", reinterpret_cast<void*>(&OnCommand));
         plugin_register("-toggleaction", reinterpret_cast<void*>(&OnToggleAction));
         plugin_register("-audiohook", reinterpret_cast<void*>(&OnAudioBuffer));
+        if (g_accelToggleWindow.accel.cmd != 0)
+            plugin_register("-gaccel", &g_accelToggleWindow);
         return 0;
     }
 
-    if (rec->caller_version != REAPER_PLUGIN_VERSION || !rec->GetFunc)
+    if (!rec->GetFunc)
         return 0;
 
     g_mainHwnd = rec->hwnd_main;
 
-    if (REAPERAPI_LoadAPI(rec->GetFunc) > 0)
-        return 0;
+    // Load available REAPER API pointers without failing the entire extension if a newer optional symbol is absent.
+    REAPERAPI_LoadAPI(rec->GetFunc);
 
     g_tracks.resize(kDefaultTracks);
 
     g_cmdToggleWindow = rec->Register("command_id", const_cast<char*>("REAPER_CLIP_LAUNCHER_TOGGLE"));
-    custom_action_register_t act { 0, "REAPER_CLIP_LAUNCHER_TOGGLE", "Clip Launcher: Toggle Floating Window", nullptr };
-    rec->Register("custom_action", &act);
+    if (g_cmdToggleWindow != 0)
+    {
+        g_accelToggleWindow.accel.cmd = static_cast<WORD>(g_cmdToggleWindow);
+        g_accelToggleWindow.accel.fVirt = 0;
+        g_accelToggleWindow.accel.key = 0;
+        g_accelToggleWindow.desc = "Clip Launcher: Toggle Floating Window";
+        rec->Register("gaccel", &g_accelToggleWindow);
+    }
 
     if (AddExtensionsMainMenu)
         AddExtensionsMainMenu();
@@ -562,6 +599,9 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(
     rec->Register("hookcommand", reinterpret_cast<void*>(&OnCommand));
     rec->Register("toggleaction", reinterpret_cast<void*>(&OnToggleAction));
     rec->Register("audiohook", reinterpret_cast<void*>(&OnAudioBuffer));
+
+    if (ShowConsoleMsg)
+        ShowConsoleMsg("REAPER Clip Launcher loaded.\n");
 
     return 1;
 }
