@@ -673,7 +673,13 @@ void RclMac_GetSnapshot(int* outQuantMode, double* outBeatPos,
 }
 #endif
 
-extern "C" __attribute__((visibility("default"))) int REAPER_PLUGIN_ENTRYPOINT(
+extern "C"
+#ifdef _WIN32
+__declspec(dllexport)
+#else
+__attribute__((visibility("default")))
+#endif
+int REAPER_PLUGIN_ENTRYPOINT(
     REAPER_PLUGIN_HINSTANCE hInstance, reaper_plugin_info_t* rec)
 {
     g_hInst = hInstance;
